@@ -64,9 +64,10 @@ public struct ReaderStyle: Codable, Equatable, Sendable {
         html, body { background: \(page.background) !important; color: \(page.ink) !important; }
         body { font-family: \(face.family) !important; font-size: \(Int(size))px !important; line-height: \(spacing.lineHeight) !important;
           margin: 0 !important; padding: 0 22px 150px !important; -webkit-text-size-adjust: none; overflow-wrap: break-word; }
-        body *:not(.folio) { font-family: inherit !important; line-height: inherit !important; color: inherit !important; background-color: transparent !important; }
+        body *:not(.folio):not(.folio-mark) { font-family: inherit !important; line-height: inherit !important; color: inherit !important; background-color: transparent !important; }
         img, svg, video { max-width: 100% !important; height: auto !important; }
         a { color: \(accent) !important; }
+        mark.folio-mark { background-color: rgba(255, 204, 0, .45) !important; color: inherit !important; }
         #folio-banner { margin: 0 -22px 18px; padding: 170px 22px 0; position: relative; }
         #folio-banner.bare { padding-top: 112px; }
         #folio-art { position: absolute; top: 0; left: 0; right: 0; height: 240px; background-size: cover; background-position: center;

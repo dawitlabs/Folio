@@ -1,6 +1,7 @@
 import FolioCore
 import Foundation
 import Observation
+import PDFKit
 import UIKit
 
 @Observable
@@ -85,6 +86,81 @@ final class AppModel {
 
     func move(_ id: UUID, unit: Int, offset: Double) {
         library.move(id, unit: unit, offset: offset, now: .now)
+    }
+
+    func update(_ id: UUID, _ change: (inout Book) -> Void) {
+        guard let index = library.books.firstIndex(where: { $0.id == id }) else { return }
+        change(&library.books[index])
+        save()
+    }
+
+    /// Adds a PDF made inside the app: a scan, a merge or a cut of another book.
+    func addPDF(_ document: PDFDocument, named name: String) async {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let safe = name.replacingOccurrences(of: "/", with: "-")
+        let file = folder.appending(path: "\(safe).pdf")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard document.pageCount > 0, document.write(to: file) else { throw Importer.Failure.unreadable }
+            await add([file])
+        } catch {
+            importFailures += 1
+        }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Rewrites a PDF with its pages in a new order; pages left out of `order` are deleted. Returns false when nothing was changed.
+    func replacePages(of book: Book, order: [Int]) -> Bool {
+        let file = fileURL(of: book)
+        guard !order.isEmpty, let old = PDFDocument(url: file) else { return false }
+        let new = Importer.pdf(from: [(old, order)])
+        let draft = file.appendingPathExtension("draft")
+        guard new.pageCount == order.count, new.write(to: draft) else { return false }
+        do {
+            _ = try FileManager.default.replaceItemAt(file, withItemAt: draft)
+        } catch {
+            try? FileManager.default.removeItem(at: draft)
+            return false
+        }
+        let tint = Importer.cover(of: new).flatMap { Importer.save(cover: $0, in: directory(of: book)) }
+        covers[book.id] = nil
+        update(book.id) { changed in
+            changed.units = order.count
+            changed.unit = order.firstIndex(of: changed.unit) ?? 0
+            changed.offset = 0
+            changed.contents = []
+            changed.highlights = changed.highlights.compactMap { mark in
+                guard let moved = order.firstIndex(of: mark.unit) else { return nil }
+                var kept = mark
+                kept.unit = moved
+                return kept
+            }
+            changed.bookmarks = changed.bookmarks.compactMap { mark in
+                guard let moved = order.firstIndex(of: mark.unit) else { return nil }
+                var kept = mark
+                kept.unit = moved
+                kept.label = "Page \(moved + 1)"
+                return kept
+            }
+            if let tint { changed.tint = tint }
+        }
+        return true
+    }
+
+    func removeHighlight(_ highlight: Highlight, from book: Book) {
+        if book.kind == .pdf {
+            let file = fileURL(of: book)
+            if let document = PDFDocument(url: file), let page = document.page(at: highlight.unit) {
+                let name = Importer.markName(highlight.id)
+                let marks = page.annotations.filter { $0.userName == name }
+                for mark in marks { page.removeAnnotation(mark) }
+                if !marks.isEmpty {
+                    let draft = file.appendingPathExtension("draft")
+                    if document.write(to: draft) { _ = try? FileManager.default.replaceItemAt(file, withItemAt: draft) }
+                }
+            }
+        }
+        update(book.id) { $0.highlights.removeAll { $0.id == highlight.id } }
     }
 
     func addBookmark(to id: UUID, label: String) {

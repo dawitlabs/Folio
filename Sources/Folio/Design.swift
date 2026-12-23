@@ -1,11 +1,13 @@
 import FolioCore
 import SwiftUI
 
+/// System colours, so every screen follows the iPhone's light and dark setting.
 enum Palette {
-    static let ink = Color(red: 0.09, green: 0.09, blue: 0.11)
-    static let muted = Color(red: 0.45, green: 0.45, blue: 0.48)
-    static let chip = Color(red: 0.95, green: 0.95, blue: 0.96)
-    static let line = Color(red: 0.92, green: 0.92, blue: 0.93)
+    static let ink = Color.primary
+    static let muted = Color.secondary
+    static let chip = Color(.secondarySystemBackground)
+    static let line = Color(.separator).opacity(0.5)
+    static let paper = Color(.systemBackground)
 }
 
 extension Color {
@@ -51,11 +53,29 @@ struct Chip: View {
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .foregroundStyle(selected ? Color.white : Palette.ink)
+                .foregroundStyle(selected ? Palette.paper : Palette.ink)
                 .background(selected ? Palette.ink : Palette.chip, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The filled pill used for the main action on a screen.
+struct SolidLabel: View {
+    let title: String
+    var symbol: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let symbol { Image(systemName: symbol) }
+            Text(title)
+        }
+        .font(.subheadline.weight(.bold))
+        .foregroundStyle(Palette.paper)
+        .padding(.horizontal, 22)
+        .frame(minHeight: 46)
+        .background(Palette.ink, in: Capsule())
     }
 }
 
@@ -73,6 +93,17 @@ struct BookCard: View {
         Color(rgb: book.cardTone)
             .overlay { art }
             .overlay(alignment: .bottomLeading) { words }
+            .overlay(alignment: .topTrailing) {
+                if book.starred && size != .strip {
+                    Image(systemName: "star.fill")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(.black.opacity(0.35), in: Circle())
+                        .padding(10)
+                        .accessibilityLabel("Starred")
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .accessibilityElement(children: .combine)
@@ -104,12 +135,12 @@ struct BookCard: View {
                     if size == .hero {
                         Text(book.started ? "Continue" : "Start")
                             .font(.footnote.weight(.bold))
-                            .foregroundStyle(Palette.ink)
+                            .foregroundStyle(.black)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
                             .background(.white, in: Capsule())
                     } else {
-                        Text(book.kind.label)
+                        Text(book.tag)
                             .font(.system(size: 10, weight: .bold))
                             .kerning(0.6)
                             .padding(.horizontal, 6)

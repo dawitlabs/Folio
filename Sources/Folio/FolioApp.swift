@@ -9,7 +9,6 @@ struct FolioApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .preferredColorScheme(.light)
                 .onOpenURL { url in
                     Task { await model.add([url]) }
                 }

@@ -1,33 +1,52 @@
 import FolioCore
+import PDFKit
+import QuickLook
 import SwiftUI
 import UIKit
 
 struct ReaderView: View {
     enum Sheet: String, Identifiable {
-        case text, contents
+        case text, contents, search, organise
         var id: String { rawValue }
     }
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     let bookID: UUID
     @State private var sheet: Sheet?
     @State private var jump = 0
+    @State private var find: String
+    @State private var markup: URL?
+    @State private var pdf = PDFController()
+    @State private var epub = EPUBController()
+    @State private var speaker = Speaker()
+
+    init(bookID: UUID, find: String = "") {
+        self.bookID = bookID
+        _find = State(initialValue: find)
+    }
 
     var body: some View {
         if let book = model.book(bookID) {
             reader(book)
         } else {
-            Color.white.onAppear { dismiss() }
+            Palette.paper.onAppear { dismiss() }
         }
     }
 
     private func reader(_ book: Book) -> some View {
-        let page = book.kind == .epub ? model.style.page : ReaderStyle.Page.white
-        let accent = Color(rgb: page.isDark ? book.tint : book.cardTone)
+        let isEPUB = book.kind == .epub
+        let dark = isEPUB ? model.style.page.isDark : scheme == .dark
+        let accent = Color(rgb: dark ? book.tint : book.cardTone)
+        let wanted: ColorScheme? = isEPUB ? (dark ? .dark : .light) : nil
         return ZStack(alignment: .top) {
-            Color(hex: page.background).ignoresSafeArea()
-            content(book).ignoresSafeArea(edges: book.kind == .epub ? .all : .bottom)
+            if isEPUB {
+                Color(hex: model.style.page.background).ignoresSafeArea()
+            } else {
+                Palette.paper.ignoresSafeArea()
+            }
+            content(book).ignoresSafeArea(edges: isEPUB ? .all : .bottom)
             chrome(book)
         }
         .overlay(alignment: .bottomLeading) {
@@ -41,22 +60,54 @@ struct ReaderView: View {
                 .accessibilityHidden(true)
             }
         }
-        .preferredColorScheme(page.isDark ? .dark : .light)
+        .preferredColorScheme(wanted)
         .onAppear {
             model.move(book.id, unit: book.unit, offset: book.offset)
+        }
+        .onDisappear {
+            speaker.stop()
+            if book.kind == .pdf { pdf.saveIfNeeded(to: model.fileURL(of: book)) }
+        }
+        .quickLookPreview($markup)
+        .onChange(of: markup) { _, shown in
+            if shown == nil, book.kind == .pdf { pdf.reload(model.fileURL(of: book), page: book.unit) }
         }
         .sheet(item: $sheet) { which in
             switch which {
             case .text:
                 TextSheet().presentationDetents([.height(430)]).presentationDragIndicator(.visible)
             case .contents:
-                ContentsSheet(bookID: book.id) { unit, offset in
+                ContentsSheet(bookID: book.id, go: { unit, offset in
+                    find = ""
                     model.move(book.id, unit: unit, offset: offset)
                     jump += 1
                     sheet = nil
-                }
+                }, editPages: {
+                    pdf.saveIfNeeded(to: model.fileURL(of: book))
+                    sheet = .organise
+                })
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            case .search:
+                SearchSheet(book: book, pdf: pdf, pickPDF: { hit in
+                    sheet = nil
+                    pdf.show(hit.selection)
+                }, pickEPUB: { hit, query in
+                    find = query
+                    if hit.unit == book.unit {
+                        epub.find(query)
+                    } else {
+                        model.move(book.id, unit: hit.unit, offset: 0)
+                    }
+                    sheet = nil
+                })
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            case .organise:
+                OrganiseSheet(book: book) {
+                    let unit = model.book(book.id)?.unit ?? 0
+                    pdf.reload(model.fileURL(of: book), page: unit)
+                }
             }
         }
     }
@@ -68,6 +119,7 @@ struct ReaderView: View {
             if book.spine.indices.contains(book.unit) {
                 let accent = Tone.hex(model.style.page.isDark ? book.tint : book.cardTone)
                 EPUBPage(
+                    controller: epub,
                     bookDirectory: directory,
                     chapter: directory.appending(path: Importer.unpackedName).appending(path: book.spine[book.unit]),
                     spine: book.spine,
@@ -76,24 +128,38 @@ struct ReaderView: View {
                     hasNext: book.unit + 1 < book.spine.count,
                     start: book.offset,
                     jump: jump,
+                    marks: marks(in: book),
+                    find: find,
                     background: UIColor(Color(hex: model.style.page.background)),
                     onScroll: { place in model.move(book.id, unit: book.unit, offset: place) },
-                    onNext: { model.move(book.id, unit: book.unit + 1, offset: 0) },
-                    onOpen: { index in model.move(book.id, unit: index, offset: 0) }
+                    onNext: {
+                        find = ""
+                        model.move(book.id, unit: book.unit + 1, offset: 0)
+                    },
+                    onOpen: { index in
+                        find = ""
+                        model.move(book.id, unit: index, offset: 0)
+                    }
                 )
             }
         case .pdf:
-            PDFPage(file: model.fileURL(of: book), page: book.unit, jump: jump) { index in
+            let pages = PDFReaderPage(controller: pdf, file: model.fileURL(of: book), page: book.unit, jump: jump) { index in
                 model.move(book.id, unit: index, offset: index == book.units - 1 ? 1 : 0)
             }
-            .padding(.top, 52)
+            if scheme == .dark {
+                // Flips white paper to black for night reading; the hue turn puts picture colours back close to their own.
+                pages.colorInvert().hueRotation(.degrees(180)).padding(.top, 52)
+            } else {
+                pages.padding(.top, 52)
+            }
         case .document:
             DocumentPage(file: model.fileURL(of: book)).padding(.top, 52)
         }
     }
 
     private func chrome(_ book: Book) -> some View {
-        HStack(spacing: 8) {
+        let readable = book.kind != .document
+        return HStack(spacing: 8) {
             Button {
                 dismiss()
             } label: {
@@ -101,6 +167,22 @@ struct ReaderView: View {
             }
             .accessibilityLabel("Back to your books")
             Spacer()
+            if pdf.hasSelection || epub.hasSelection {
+                Button {
+                    highlight(book)
+                } label: {
+                    RoundIcon(symbol: "highlighter", glass: true)
+                }
+                .accessibilityLabel("Highlight the selected words")
+            }
+            if readable {
+                Button {
+                    sheet = .search
+                } label: {
+                    RoundIcon(symbol: "magnifyingglass", glass: true)
+                }
+                .accessibilityLabel("Search in this book")
+            }
             if book.kind == .epub {
                 Button {
                     sheet = .text
@@ -109,7 +191,7 @@ struct ReaderView: View {
                 }
                 .accessibilityLabel("Text settings")
             }
-            if book.kind != .document {
+            if readable {
                 Button {
                     sheet = .contents
                 } label: {
@@ -117,10 +199,66 @@ struct ReaderView: View {
                 }
                 .accessibilityLabel("Chapters and bookmarks")
             }
+            Menu {
+                if readable {
+                    Button(speaker.speaking ? "Stop reading" : "Read aloud", systemImage: speaker.speaking ? "stop.fill" : "speaker.wave.2") { readAloud(book) }
+                }
+                if book.kind == .pdf {
+                    Button("Draw, sign or fill in", systemImage: "pencil.tip.crop.circle") {
+                        pdf.saveIfNeeded(to: model.fileURL(of: book))
+                        markup = model.fileURL(of: book)
+                    }
+                }
+                ShareLink(item: model.fileURL(of: book)) {
+                    Label("Share or print", systemImage: "square.and.arrow.up")
+                }
+            } label: {
+                RoundIcon(symbol: "ellipsis", glass: true)
+            }
+            .accessibilityLabel("More")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .padding(.top, 6)
+    }
+
+    private func highlight(_ book: Book) {
+        if book.kind == .pdf {
+            var mark = Highlight(unit: book.unit, text: "")
+            guard let made = pdf.highlightSelection(id: mark.id) else { return }
+            mark.unit = made.page
+            mark.text = made.text
+            model.update(book.id) { $0.highlights.insert(mark, at: 0) }
+            return
+        }
+        let unit = book.unit
+        Task {
+            guard let made = await epub.highlightSelection() else { return }
+            let mark = Highlight(unit: unit, text: made.text, start: made.start, length: made.length)
+            model.update(book.id) { $0.highlights.insert(mark, at: 0) }
+        }
+    }
+
+    private func readAloud(_ book: Book) {
+        if speaker.speaking {
+            speaker.stop()
+            return
+        }
+        if book.kind == .pdf {
+            speaker.speak(pdf.text(page: book.unit))
+        } else if book.spine.indices.contains(book.unit) {
+            let chapter = model.directory(of: book).appending(path: Importer.unpackedName).appending(path: book.spine[book.unit])
+            let data = (try? Data(contentsOf: chapter)) ?? Data()
+            speaker.speak(TextSearch.plainText(html: String(decoding: data, as: UTF8.self)))
+        }
+    }
+
+    private func marks(in book: Book) -> String {
+        var pairs: [String] = []
+        for mark in book.highlights where mark.unit == book.unit {
+            if let start = mark.start, let length = mark.length { pairs.append("[\(start),\(length)]") }
+        }
+        return "[" + pairs.joined(separator: ",") + "]"
     }
 
     private func banner(for book: Book, in directory: URL) -> String {
@@ -204,6 +342,10 @@ struct TextSheet: View {
 }
 
 struct ContentsSheet: View {
+    private enum Tab {
+        case list, thumbs, bookmarks
+    }
+
     private struct Row: Identifiable {
         let id: Int
         let title: String
@@ -213,7 +355,9 @@ struct ContentsSheet: View {
     @Environment(AppModel.self) private var model
     let bookID: UUID
     let go: (Int, Double) -> Void
-    @State private var showingBookmarks = false
+    let editPages: () -> Void
+    @State private var tab = Tab.list
+    @State private var document: PDFDocument?
 
     var body: some View {
         if let book = model.book(bookID) {
@@ -230,26 +374,59 @@ struct ContentsSheet: View {
                 }
                 .padding(.top, 30)
                 HStack(spacing: 8) {
-                    Chip(title: book.kind == .pdf ? "Pages" : "Chapters", selected: !showingBookmarks) { showingBookmarks = false }
-                    Chip(title: "Bookmarks \(book.bookmarks.count)", selected: showingBookmarks) { showingBookmarks = true }
+                    Chip(title: book.kind == .pdf ? "Outline" : "Chapters", selected: tab == .list) { tab = .list }
+                    if book.kind == .pdf {
+                        Chip(title: "Pages", selected: tab == .thumbs) { tab = .thumbs }
+                    }
+                    Chip(title: "Bookmarks \(book.bookmarks.count)", selected: tab == .bookmarks) { tab = .bookmarks }
                 }
                 .padding(.vertical, 16)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if showingBookmarks {
-                            bookmarks(book)
-                        } else {
+                    switch tab {
+                    case .list:
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(rows(book)) { row in
                                 line(title: row.title, number: row.unit + 1, current: row.unit == currentRow(book), accent: Color(rgb: book.cardTone)) {
                                     go(row.unit, 0)
                                 }
                             }
                         }
+                    case .thumbs:
+                        thumbs(book)
+                    case .bookmarks:
+                        LazyVStack(alignment: .leading, spacing: 0) { bookmarks(book) }
                     }
                 }
             }
             .padding(.horizontal, 20)
-            .preferredColorScheme(.light)
+            .onAppear {
+                if book.kind == .pdf { document = PDFDocument(url: model.fileURL(of: book)) }
+            }
+        }
+    }
+
+    @ViewBuilder private func thumbs(_ book: Book) -> some View {
+        Button(action: editPages) {
+            SolidLabel(title: "Reorder, delete or cut out pages", symbol: "rectangle.stack")
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 14)
+        if let document {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 12)], spacing: 14) {
+                ForEach(0..<document.pageCount, id: \.self) { index in
+                    Button {
+                        go(index, 0)
+                    } label: {
+                        VStack(spacing: 4) {
+                            PageThumb(document: document, index: index)
+                            Text("\(index + 1)").font(.caption.weight(index == book.unit ? .heavy : .regular)).monospacedDigit()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Page \(index + 1)")
+                }
+            }
         }
     }
 
@@ -280,13 +457,10 @@ struct ContentsSheet: View {
             let place = book.kind == .pdf ? "Page \(book.unit + 1)" : "Part \(book.unit + 1), \(Int((book.offset * 100).rounded()))% in"
             model.addBookmark(to: book.id, label: place)
         } label: {
-            Label("Bookmark this place", systemImage: "bookmark.fill")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Palette.ink, in: Capsule())
+            SolidLabel(title: "Bookmark this place", symbol: "bookmark.fill")
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
         .padding(.bottom, 8)
         if book.bookmarks.isEmpty {
             Text("No bookmarks in this book yet.").font(.subheadline).foregroundStyle(.secondary).padding(.top, 20).frame(maxWidth: .infinity)

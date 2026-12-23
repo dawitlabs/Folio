@@ -100,6 +100,42 @@ private let container = """
         #expect(library.books[0].status == "34% read")
     }
 
+    @Test func aShelfSavedByTheFirstBuildStillOpens() throws {
+        let old = """
+        {"books":[{"id":"6F1B1C3E-0000-4000-8000-000000000001","title":"Kept","author":"","kind":"pdf","fileName":"book.pdf","hasCover":true,
+        "tint":[0.1,0.2,0.3],"units":366,"spine":[],"contents":[],"unit":4,"offset":0,"addedAt":1000,"bookmarks":[]}]}
+        """
+        let library = try JSONDecoder().decode(Library.self, from: Data(old.utf8))
+
+        #expect(library.books.first?.title == "Kept")
+        #expect(library.books.first?.unit == 4)
+        #expect(library.books.first?.starred == false)
+        #expect(library.books.first?.tag == "PDF")
+    }
+
+    @Test func theShelfSearchesSortsAndGroups() {
+        var a = Book(title: "Zebra", author: "Ann", kind: .pdf, fileName: "z.pdf", addedAt: day)
+        a.starred = true
+        a.collection = "Work"
+        let b = Book(title: "apple", kind: .document, fileName: "sheet.xlsx", addedAt: day.addingTimeInterval(9))
+        let library = Library(books: [a, b])
+
+        #expect(library.shelf(.all, sort: .title).map(\.title) == ["apple", "Zebra"])
+        #expect(library.shelf(.all, search: "ann").map(\.title) == ["Zebra"])
+        #expect(library.shelf(.starred).map(\.title) == ["Zebra"])
+        #expect(library.shelf(.collection("Work")).map(\.title) == ["Zebra"])
+        #expect(library.collections == ["Work"])
+        #expect(b.tag == "XLSX")
+    }
+
+    @Test func searchFindsWordsInsideAChapter() {
+        let text = TextSearch.plainText(html: "<html><head><style>p{color:red}</style></head><body><p>I lived <b>alone</b>,&nbsp;in the woods.</p></body></html>")
+        #expect(text == "I lived alone , in the woods.")
+        #expect(TextSearch.snippets(in: text, query: "ALONE", limit: 5) == [text])
+        #expect(TextSearch.snippets(in: "a a a a", query: "a", limit: 2).count == 2)
+        #expect(TextSearch.snippets(in: text, query: "  ", limit: 5).isEmpty)
+    }
+
     @Test func coverlessBooksGetASteadyColour() {
         #expect(Tone.fallback(for: "Walden") == Tone.fallback(for: "Walden"))
         #expect(Tone.fallback(for: "Walden").allSatisfy { (0...1).contains($0) })

@@ -12,6 +12,23 @@ public enum BookKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public struct Highlight: Codable, Equatable, Sendable, Identifiable {
+    public var id = UUID()
+    public var unit: Int
+    public var text: String
+    public var note = ""
+    /// Where the words sit in an EPUB chapter's text. A PDF keeps the mark inside its own file instead.
+    public var start: Int?
+    public var length: Int?
+
+    public init(unit: Int, text: String, start: Int? = nil, length: Int? = nil) {
+        self.unit = unit
+        self.text = text
+        self.start = start
+        self.length = length
+    }
+}
+
 public struct Bookmark: Codable, Equatable, Sendable, Identifiable {
     public var id = UUID()
     public var unit: Int
@@ -43,6 +60,32 @@ public struct Book: Codable, Equatable, Sendable, Identifiable {
     public var addedAt: Date
     public var openedAt: Date?
     public var bookmarks: [Bookmark] = []
+    public var highlights: [Highlight] = []
+    public var starred = false
+    public var collection: String?
+
+    /// Fields added after 0.1.0 are read only when present, so a shelf saved by an older build still opens.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        author = try values.decode(String.self, forKey: .author)
+        kind = try values.decode(BookKind.self, forKey: .kind)
+        fileName = try values.decode(String.self, forKey: .fileName)
+        hasCover = try values.decode(Bool.self, forKey: .hasCover)
+        tint = try values.decode([Double].self, forKey: .tint)
+        units = try values.decode(Int.self, forKey: .units)
+        spine = try values.decode([String].self, forKey: .spine)
+        contents = try values.decode([Chapter].self, forKey: .contents)
+        unit = try values.decode(Int.self, forKey: .unit)
+        offset = try values.decode(Double.self, forKey: .offset)
+        addedAt = try values.decode(Date.self, forKey: .addedAt)
+        openedAt = try values.decodeIfPresent(Date.self, forKey: .openedAt)
+        bookmarks = try values.decode([Bookmark].self, forKey: .bookmarks)
+        highlights = try values.decodeIfPresent([Highlight].self, forKey: .highlights) ?? []
+        starred = try values.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        collection = try values.decodeIfPresent(String.self, forKey: .collection)
+    }
 
     public init(id: UUID = UUID(), title: String, author: String = "", kind: BookKind, fileName: String, hasCover: Bool = false, tint: [Double]? = nil, units: Int = 0, spine: [String] = [], contents: [Chapter] = [], addedAt: Date) {
         self.id = id
@@ -73,11 +116,21 @@ public struct Book: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var cardTone: [Double] { Tone.card(tint) }
+
+    /// The file type shown on a card, such as PDF or XLSX.
+    public var tag: String {
+        let ext = fileName.split(separator: ".").last.map(String.init) ?? ""
+        return fileName.contains(".") && !ext.isEmpty && ext.count <= 5 ? ext.uppercased() : kind.label
+    }
 }
 
 public struct Library: Codable, Equatable, Sendable {
     public enum Filter: Hashable, Sendable {
-        case all, reading, finished, kind(BookKind)
+        case all, reading, finished, starred, kind(BookKind), collection(String)
+    }
+
+    public enum Sort: String, CaseIterable, Sendable {
+        case added = "Date added", recent = "Last opened", title = "Title"
     }
 
     public var books: [Book] = []
@@ -93,16 +146,31 @@ public struct Library: Codable, Equatable, Sendable {
     public var current: Book? { byRecency.first }
     public var upNext: [Book] { Array(byRecency.dropFirst()) }
 
-    public func shelf(_ filter: Filter) -> [Book] {
-        books.filter { book in
-            switch filter {
+    public var collections: [String] {
+        Set(books.compactMap(\.collection)).sorted()
+    }
+
+    public func shelf(_ filter: Filter, search: String = "", sort: Sort = .added) -> [Book] {
+        let wanted = search.trimmingCharacters(in: .whitespaces)
+        let matching = books.filter { book in
+            let inFilter = switch filter {
             case .all: true
             case .reading: book.started && !book.finished
             case .finished: book.finished
+            case .starred: book.starred
             case .kind(let kind): book.kind == kind
+            case .collection(let name): book.collection == name
+            }
+            let inSearch = wanted.isEmpty || book.title.localizedCaseInsensitiveContains(wanted) || book.author.localizedCaseInsensitiveContains(wanted)
+            return inFilter && inSearch
+        }
+        return matching.sorted { first, second in
+            switch sort {
+            case .added: first.addedAt > second.addedAt
+            case .recent: (first.openedAt ?? first.addedAt) > (second.openedAt ?? second.addedAt)
+            case .title: first.title.localizedCaseInsensitiveCompare(second.title) == .orderedAscending
             }
         }
-        .sorted { $0.addedAt > $1.addedAt }
     }
 
     public mutating func move(_ id: UUID, unit: Int, offset: Double, now: Date) {
