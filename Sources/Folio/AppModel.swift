@@ -69,6 +69,8 @@ final class AppModel {
                 importFailures += 1
             }
             if scoped { url.stopAccessingSecurityScopedResource() }
+            // A file shared from another app is handed over as a copy in Inbox, which nothing else cleans up.
+            if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
         }
         importing = false
         save()

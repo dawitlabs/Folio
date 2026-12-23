@@ -10,6 +10,9 @@ struct FolioApp: App {
             RootView()
                 .environment(model)
                 .preferredColorScheme(.light)
+                .onOpenURL { url in
+                    Task { await model.add([url]) }
+                }
                 .onChange(of: phase) { _, new in
                     if new != .active { model.save() }
                 }
