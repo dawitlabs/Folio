@@ -87,6 +87,7 @@ struct RootView: View {
             .disabled(model.importing)
             .accessibilityLabel(model.importing ? "Adding books" : "Add a book")
         }
+        .frame(maxWidth: 420)
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
     }
@@ -206,7 +207,7 @@ struct ShelfView: View {
                     if books.isEmpty {
                         Text("Nothing here yet.").font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 30).frame(maxWidth: .infinity)
                     }
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
                         ForEach(books) { book in
                             Button {
                                 open(book)
