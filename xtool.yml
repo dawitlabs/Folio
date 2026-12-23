@@ -1,0 +1,7 @@
+version: 1
+bundleID: dev.dawit.folio
+product: Folio
+infoPath: App/Info.plist
+iconPath: Artwork/AppIcon.png
+resources:
+  - App/PrivacyInfo.xcprivacy

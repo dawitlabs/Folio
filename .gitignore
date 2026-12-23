@@ -1,0 +1,8 @@
+.DS_Store
+/.build
+/xtool
+/Packages/*/.build
+xcuserdata/
+DerivedData/
+.netrc
+/.bsp
